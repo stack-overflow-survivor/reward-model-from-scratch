@@ -8,9 +8,10 @@ import plotly.graph_objects as go
 import torch
 import os
 
-from reward_model.model import create_reward_model
-from reward_model.loss import RewardHackingDetector, get_precomputed_training_curves
-from reward_model.train import get_precomputed_training_curves as get_curves
+try:
+    from reward_model.model import create_reward_model
+except Exception:
+    create_reward_model = None
 
 CSS = """
 * { box-sizing: border-box; }
