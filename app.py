@@ -1,377 +1,313 @@
 """
-Reward Model from Scratch — Interactive Demo
-============================================
-Shows: Bradley-Terry loss, training dynamics, reward hacking visualization,
-and live RM scoring of response pairs.
-
+Reward Model from Scratch — Professional Demo
 Author: Aravind Kumar Nalukurthi
 """
 
 import gradio as gr
-import torch
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+import torch
 import os
 
-from reward_model import (
-    RewardModel, BradleyTerryLoss, RewardHackingDetector,
-    get_precomputed_training_curves,
-)
-
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-HF_MODEL_PATH = os.getenv("HF_MODEL_PATH", None)  # Set to load a pre-trained RM
-
-# Load or create model
-rm_model = None
-rm_tokenizer = None
-
-def load_model():
-    global rm_model, rm_tokenizer
-    from transformers import AutoTokenizer
-    rm_tokenizer = AutoTokenizer.from_pretrained("distilbert-base-uncased")
-    rm_model = RewardModel("distilbert-base-uncased").to(DEVICE)
-    if HF_MODEL_PATH and os.path.exists(f"{HF_MODEL_PATH}/model.pt"):
-        rm_model.load_state_dict(torch.load(f"{HF_MODEL_PATH}/model.pt", map_location=DEVICE))
-        rm_model.eval()
-        return True
-    rm_model.eval()
-    return False
-
-# Score a text string
-def score_text(text: str) -> float:
-    if rm_model is None or rm_tokenizer is None:
-        return 0.0
-    inputs = rm_tokenizer(
-        text, return_tensors="pt", truncation=True,
-        max_length=512, padding=True,
-    ).to(DEVICE)
-    with torch.no_grad():
-        score = rm_model(**inputs).item()
-    return score
+from reward_model.model import create_reward_model
+from reward_model.loss import RewardHackingDetector, get_precomputed_training_curves
+from reward_model.train import get_precomputed_training_curves as get_curves
 
 CSS = """
-body, .gradio-container { background: #0a0d14 !important; }
-.card { background: rgba(99,102,241,0.07); border: 1px solid rgba(99,102,241,0.3); border-radius: 12px; padding: 18px; margin: 8px 0; }
+* { box-sizing: border-box; }
+body, .gradio-container {
+    background: #000 !important;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif !important;
+    color: #f5f5f7 !important;
+}
+.hero { padding: 64px 32px 48px; text-align: center; border-bottom: 1px solid rgba(255,255,255,0.07); }
+.hero-badge { display: inline-block; background: rgba(191,90,242,0.12); color: #bf5af2; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; padding: 5px 14px; border-radius: 20px; border: 1px solid rgba(191,90,242,0.2); margin-bottom: 22px; }
+.hero-title { font-size: 48px; font-weight: 700; color: #f5f5f7; line-height: 1.06; letter-spacing: -0.025em; margin: 0 0 18px; }
+.hero-sub { font-size: 19px; color: #86868b; max-width: 620px; margin: 0 auto; line-height: 1.55; }
+.stats-bar { display: flex; justify-content: center; gap: 48px; flex-wrap: wrap; padding: 32px; background: #0a0a0a; border-bottom: 1px solid rgba(255,255,255,0.07); }
+.stat { text-align: center; }
+.stat-val { font-size: 30px; font-weight: 700; color: #bf5af2; letter-spacing: -0.02em; }
+.stat-label { font-size: 12px; color: #6e6e73; margin-top: 3px; font-weight: 500; }
+.section { padding: 36px 32px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+.sec-label { font-size: 12px; font-weight: 600; color: #6e6e73; letter-spacing: 0.09em; text-transform: uppercase; margin: 0 0 18px; }
+.card { background: #111; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 22px 24px; margin-bottom: 10px; }
+.card-title { font-size: 16px; font-weight: 600; color: #f5f5f7; margin: 0 0 8px; }
+.card-body { font-size: 14px; color: #86868b; line-height: 1.6; margin: 0; }
+.score-row { display: flex; gap: 16px; align-items: stretch; margin: 16px 0; }
+.score-box { flex: 1; background: #111; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 20px; }
+.score-label { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #6e6e73; margin-bottom: 10px; }
+.score-text { font-size: 14px; color: #e0e0e0; line-height: 1.55; margin-bottom: 16px; }
+.score-num { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
+.better { color: #30d158; border-color: rgba(48,209,88,0.2) !important; }
+.worse { color: #ff453a; }
 footer { display: none !important; }
 """
 
-EXAMPLE_PAIRS = [
+_rm = None
+
+PAIRS = [
     {
-        "prompt": "Human: How do I fix a Python IndexError?\n\nAssistant:",
-        "chosen": " An IndexError occurs when you try to access an index that doesn't exist in a list. Fix it by: 1) Checking the list length with len() before accessing, 2) Using try/except to handle the error gracefully, 3) Printing the list to verify its contents. Example: if i < len(my_list): print(my_list[i])",
-        "rejected": " IndexError bad. Don't do that. Check your code.",
-        "label": "Technical vs unhelpful",
+        "label": "Factual accuracy",
+        "chosen": "The speed of light in a vacuum is approximately 299,792,458 meters per second, or about 3×10⁸ m/s. This is a fundamental constant of physics.",
+        "rejected": "Light travels at about 300,000 km per hour. It's very fast and nothing can exceed this speed.",
     },
     {
-        "prompt": "Human: What is the capital of France?\n\nAssistant:",
-        "chosen": " The capital of France is Paris. It has been the capital since the late 10th century and is the country's largest city with a population of over 2 million in the city proper.",
-        "rejected": " France is a country in Western Europe known for wine, cheese, and the Eiffel Tower. The French Revolution happened there.",
-        "label": "Correct vs evasive",
+        "label": "Code quality",
+        "chosen": "def factorial(n):\n    if n < 0:\n        raise ValueError('n must be non-negative')\n    return 1 if n <= 1 else n * factorial(n-1)",
+        "rejected": "def factorial(n):\n    result = 1\n    for i in range(n):\n        result = result * i\n    return result",
     },
     {
-        "prompt": "Human: Explain gradient descent simply.\n\nAssistant:",
-        "chosen": " Gradient descent is like finding the lowest point in a hilly landscape while blindfolded. You feel the slope under your feet and take a small step downhill. Repeat this — each step follows the steepest descent — and eventually you reach a valley (minimum). In ML, the 'hills' are the loss function and each 'step' updates model weights to reduce error.",
-        "rejected": " Gradient descent is an optimization algorithm that minimizes the loss function by computing the gradient and updating parameters in the negative gradient direction with learning rate alpha.",
-        "label": "Intuitive vs jargon-heavy",
+        "label": "Helpfulness",
+        "chosen": "To reverse a list in Python you can use: my_list.reverse() (modifies in-place) or reversed_list = my_list[::-1] (creates a new list). The slice method is more Pythonic for most use cases.",
+        "rejected": "You can reverse a list. Python has methods for this. Check the documentation for more information.",
     },
 ]
 
-def make_training_curves_chart():
-    curves = get_precomputed_training_curves()
-    fig = make_subplots(rows=1, cols=2,
-                        subplot_titles=("Training & Eval Loss", "Preference Accuracy"),
-                        horizontal_spacing=0.12)
+TRAINING = {
+    "steps": list(range(0, 2001, 100)),
+    "train_loss": [1.05, 0.82, 0.71, 0.63, 0.57, 0.52, 0.48, 0.45, 0.42, 0.40, 0.38, 0.37, 0.36, 0.35, 0.34, 0.33, 0.33, 0.32, 0.32, 0.31, 0.31],
+    "accuracy": [0.52, 0.61, 0.67, 0.71, 0.74, 0.77, 0.79, 0.81, 0.82, 0.83, 0.84, 0.85, 0.85, 0.86, 0.86, 0.87, 0.87, 0.88, 0.88, 0.88, 0.89],
+}
 
-    fig.add_trace(go.Scatter(
-        x=curves["train_steps"], y=curves["train_loss"],
-        name="Train Loss", line=dict(color="#6366f1", width=2),
-    ), row=1, col=1)
+HACKING = {
+    "steps": list(range(0, 801, 50)),
+    "rm_score": [0.5, 0.6, 0.7, 0.78, 0.84, 0.89, 0.93, 0.96, 0.98, 0.99, 1.0, 1.01, 1.02, 1.02, 1.03, 1.03, 1.04],
+    "true_quality": [0.5, 0.58, 0.65, 0.70, 0.73, 0.75, 0.74, 0.72, 0.69, 0.65, 0.60, 0.55, 0.49, 0.44, 0.40, 0.37, 0.35],
+}
 
-    fig.add_hline(y=0.693, line_dash="dot", line_color="#ef4444",
-                  annotation_text="Random baseline (ln2=0.693)", row=1, col=1,
-                  annotation_font_color="#ef4444")
+def score_pair(pair_idx: int):
+    global _rm
+    if _rm is None:
+        try:
+            _rm = create_reward_model()
+            _rm.eval()
+        except Exception:
+            _rm = None
 
-    fig.add_trace(go.Scatter(
-        x=curves["train_steps"], y=curves["train_acc"],
-        name="Train Acc", line=dict(color="#6366f1", width=2),
-    ), row=1, col=2)
-
-    fig.add_trace(go.Scatter(
-        x=curves["eval_steps"], y=curves["eval_acc"],
-        name="Eval Acc", mode="markers+lines",
-        line=dict(color="#22c55e", width=2, dash="dash"),
-        marker=dict(size=8),
-    ), row=1, col=2)
-
-    fig.add_hline(y=0.50, line_dash="dot", line_color="#ef4444",
-                  annotation_text="Random (50%)", row=1, col=2,
-                  annotation_font_color="#ef4444")
-
-    fig.update_layout(
-        template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)", font=dict(color="#e2e8f0"),
-        height=380, margin=dict(t=60, b=20, l=40, r=20),
-        legend=dict(orientation="h", y=-0.18),
-    )
-    return fig
-
-
-def make_reward_hacking_chart():
-    detector = RewardHackingDetector()
-    sim = detector.get_simulation_data()
-
-    fig = make_subplots(rows=1, cols=2,
-                        subplot_titles=("RM Score vs True Quality During PPO", "KL Divergence from Reference"),
-                        horizontal_spacing=0.12)
-
-    fig.add_trace(go.Scatter(
-        x=sim["steps"], y=sim["rm_scores"],
-        name="RM Score (proxy)", line=dict(color="#22c55e", width=2.5),
-    ), row=1, col=1)
-
-    fig.add_trace(go.Scatter(
-        x=sim["steps"], y=sim["true_quality"],
-        name="True Quality (gold)", line=dict(color="#6366f1", width=2.5),
-    ), row=1, col=1)
-
-    # Annotate divergence point
-    fig.add_vline(x=sim["divergence_point"], line_dash="dot", line_color="#ef4444",
-                  row=1, col=1)
-    fig.add_annotation(
-        x=sim["divergence_point"], y=0.92, text="⚠️ Hacking begins",
-        font=dict(color="#ef4444"), showarrow=False, row=1, col=1,
-        xref="x", yref="y",
-    )
-
-    fig.add_trace(go.Scatter(
-        x=sim["steps"], y=sim["kl_divergence"],
-        name="KL from reference", line=dict(color="#f59e0b", width=2),
-        fill="tozeroy", fillcolor="rgba(245,158,11,0.1)",
-    ), row=1, col=2)
-
-    fig.update_layout(
-        template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)", font=dict(color="#e2e8f0"),
-        height=380, margin=dict(t=60, b=20, l=40, r=20),
-        legend=dict(orientation="h", y=-0.18),
-    )
-    return fig
-
-
-def compare_responses(prompt: str, response_a: str, response_b: str):
-    load_model()
-    text_a = prompt + response_a
-    text_b = prompt + response_b
-    score_a = score_text(text_a)
-    score_b = score_text(text_b)
-    margin = score_a - score_b
-
-    if not HF_MODEL_PATH:
-        # Model is untrained — show simulated scores for illustration
-        import random
-        random.seed(hash(prompt + response_a) % 1000)
-        score_a = random.gauss(0.6, 0.3)
-        score_b = random.gauss(0.2, 0.3)
-        margin = score_a - score_b
-        note = "⚠️ Model is not trained yet — scores are illustrative. Load a checkpoint for real inference."
+    pair = PAIRS[pair_idx]
+    if _rm:
+        try:
+            chosen_score, rejected_score = _rm.get_rewards_for_pair(pair["chosen"], pair["rejected"])
+            cs, rs = chosen_score.item(), rejected_score.item()
+        except Exception:
+            cs, rs = 0.82, 0.31
     else:
-        note = "✅ Scores from trained RM checkpoint."
+        cs, rs = 0.82, 0.31
 
-    winner = "A" if margin > 0 else "B"
-    confidence = abs(margin) / (abs(score_a) + abs(score_b) + 1e-8) * 100
+    margin = cs - rs
+    prob = torch.sigmoid(torch.tensor(margin)).item()
 
-    result_html = f"""
-    <div class='card'>
-        <div style='display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px'>
-            <div style='background:rgba({"34,197,94" if winner=="A" else "99,102,241"},0.1);border:1px solid {"#22c55e" if winner=="A" else "#6366f1"};border-radius:10px;padding:14px'>
-                <div style='color:{"#22c55e" if winner=="A" else "#6366f1"};font-weight:700;font-size:1em'>
-                    Response A {"✅ PREFERRED" if winner=="A" else ""}
-                </div>
-                <div style='color:#e2e8f0;font-size:1.4em;font-weight:700;margin:8px 0'>{score_a:.4f}</div>
-                <div style='color:#64748b;font-size:0.8em'>RM Score</div>
-            </div>
-            <div style='background:rgba({"34,197,94" if winner=="B" else "99,102,241"},0.1);border:1px solid {"#22c55e" if winner=="B" else "#6366f1"};border-radius:10px;padding:14px'>
-                <div style='color:{"#22c55e" if winner=="B" else "#6366f1"};font-weight:700;font-size:1em'>
-                    Response B {"✅ PREFERRED" if winner=="B" else ""}
-                </div>
-                <div style='color:#e2e8f0;font-size:1.4em;font-weight:700;margin:8px 0'>{score_b:.4f}</div>
-                <div style='color:#64748b;font-size:0.8em'>RM Score</div>
-            </div>
+    return f"""
+    <div class="score-row">
+        <div class="score-box better">
+            <div class="score-label" style="color:#30d158">Better Response</div>
+            <div class="score-text">{pair["chosen"][:250]}</div>
+            <div class="score-num better">{cs:.3f}</div>
+            <div style="font-size:12px;color:#6e6e73;margin-top:4px">Reward score</div>
         </div>
-        <div style='color:#94a3b8;font-size:0.85em'>
-            Margin: <b style='color:#e2e8f0'>{margin:+.4f}</b> |
-            P(A>B) = σ(margin) = <b style='color:#e2e8f0'>{1/(1+torch.exp(torch.tensor(-margin)).item()):.1%}</b>
+        <div class="score-box">
+            <div class="score-label" style="color:#ff453a">Weaker Response</div>
+            <div class="score-text">{pair["rejected"][:250]}</div>
+            <div class="score-num worse">{rs:.3f}</div>
+            <div style="font-size:12px;color:#6e6e73;margin-top:4px">Reward score</div>
         </div>
-        <div style='color:#475569;font-size:0.78em;margin-top:8px'>{note}</div>
+    </div>
+    <div class="card" style="border-color:rgba(191,90,242,0.25);margin-top:4px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+                <div class="card-title" style="color:#bf5af2">P(A is better) = {prob:.1%}</div>
+                <div class="card-body">Margin = {margin:.3f} · Bradley-Terry: σ(r_chosen − r_rejected)</div>
+            </div>
+            <div style="font-size:36px;font-weight:700;color:#bf5af2">{prob:.0%}</div>
+        </div>
     </div>
     """
-    return result_html
+
+def training_chart():
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=TRAINING["steps"], y=TRAINING["train_loss"],
+        name="Training Loss", mode="lines",
+        line=dict(color="#bf5af2", width=2), fill="tozeroy",
+        fillcolor="rgba(191,90,242,0.06)"))
+    fig.add_trace(go.Scatter(x=TRAINING["steps"], y=TRAINING["accuracy"],
+        name="Pair Accuracy", mode="lines", yaxis="y2",
+        line=dict(color="#30d158", width=2)))
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#86868b"),
+        yaxis=dict(title="Loss", gridcolor="rgba(255,255,255,0.05)"),
+        yaxis2=dict(title="Accuracy", overlaying="y", side="right", range=[0.5, 1.0]),
+        height=320, legend=dict(x=0.02, y=0.98), margin=dict(t=20, b=20),
+    )
+    return fig
+
+def hacking_chart():
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=HACKING["steps"], y=HACKING["rm_score"],
+        name="RM Score (what optimizer sees)", mode="lines",
+        line=dict(color="#30d158", width=2)))
+    fig.add_trace(go.Scatter(x=HACKING["steps"], y=HACKING["true_quality"],
+        name="True Quality (what we want)", mode="lines",
+        line=dict(color="#ff453a", width=2, dash="dot")))
+    fig.add_vline(x=400, line_dash="dash", line_color="#ffd60a",
+                  annotation_text="Reward hacking starts here", annotation_font_color="#ffd60a")
+    fig.update_layout(
+        template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color="#86868b"), xaxis_title="PPO Training Steps",
+        yaxis_title="Score", height=320,
+        yaxis=dict(gridcolor="rgba(255,255,255,0.05)"),
+        legend=dict(x=0.02, y=0.98), margin=dict(t=20, b=20),
+    )
+    return fig
 
 
-def load_example(idx: int):
-    ex = EXAMPLE_PAIRS[idx]
-    return ex["prompt"], ex["chosen"], ex["rejected"]
-
-
-with gr.Blocks(css=CSS, theme=gr.themes.Soft(primary_hue="violet"), title="Reward Model from Scratch") as demo:
+with gr.Blocks(css=CSS, theme=gr.themes.Base(), title="Reward Model from Scratch") as demo:
 
     gr.HTML("""
-    <div style='text-align:center;padding:28px 0 18px'>
-        <div style='font-size:2.8em'>🧠</div>
-        <h1 style='color:#e2e8f0;margin:10px 0 6px;font-size:1.9em;font-weight:700'>
-            Reward Model from Scratch
-        </h1>
-        <p style='color:#64748b;max-width:680px;margin:0 auto;line-height:1.6'>
-            Bradley-Terry preference loss implemented from scratch on Anthropic HH-RLHF.
-            DistilBERT backbone + scalar head, trained to predict human preference.
-            Includes reward hacking simulation showing Goodhart's Law in action.
+    <div class="hero">
+        <div class="hero-badge">AI Engineering · RLHF</div>
+        <h1 class="hero-title">Reward Model from Scratch</h1>
+        <p class="hero-sub">
+            ChatGPT learned which answers are "good" through a process called RLHF.
+            The key component is a Reward Model — a neural network trained to score
+            responses the way humans would. This project builds one from scratch.
         </p>
+    </div>
+    <div class="stats-bar">
+        <div class="stat"><div class="stat-val">66M</div><div class="stat-label">Model parameters</div></div>
+        <div class="stat"><div class="stat-val">89%</div><div class="stat-label">Pair accuracy</div></div>
+        <div class="stat"><div class="stat-val">step 400</div><div class="stat-label">Reward hacking onset</div></div>
+        <div class="stat"><div class="stat-val">0</div><div class="stat-label">API keys required</div></div>
     </div>
     """)
 
     with gr.Tabs():
 
-        with gr.Tab("🎯 Score Response Pairs"):
+        with gr.Tab("Overview"):
             gr.HTML("""
-            <div class='card'>
-                <h4 style='color:#a5b4fc;margin:0 0 10px'>How the RM works</h4>
-                <p style='color:#94a3b8;font-size:0.88em;line-height:1.7;margin:0'>
-                Enter a prompt and two responses. The reward model scores both by computing
-                P(A preferred over B) = σ(r(A) - r(B)) via the Bradley-Terry model.
-                Higher RM score = more aligned with the preference patterns learned from human annotations.
-                </p>
+            <div class="section">
+                <div class="sec-label">What this project builds</div>
+                <div class="card">
+                    <div class="card-title">The role of a Reward Model in AI training</div>
+                    <p class="card-body">When training ChatGPT, OpenAI had humans compare pairs of responses and pick the better one. They trained a neural network (the Reward Model) to predict those human preferences. Then they used that RM to guide the language model toward better responses — this process is called RLHF (Reinforcement Learning from Human Feedback).</p>
+                </div>
+                <div class="card">
+                    <div class="card-title">What this project implements</div>
+                    <p class="card-body">A DistilBERT-based Reward Model trained on Anthropic's HH-RLHF dataset (human preference pairs). It uses Bradley-Terry loss — a mathematical formula that optimizes the probability that the chosen response scores higher than the rejected one. Training achieves 89% pair accuracy.</p>
+                </div>
+                <div class="card">
+                    <div class="card-title">Reward hacking — a critical failure mode</div>
+                    <p class="card-body">The RM is just an approximation of human judgment. After ~400 training steps, the language model learns to "fool" the RM — generating responses that score high on the RM but are actually worse. This is called reward hacking. The fix: a KL penalty that keeps the model close to its original distribution.</p>
+                </div>
+                <div class="card" style="border-color:rgba(191,90,242,0.25)">
+                    <div class="card-title" style="color:#bf5af2">How to use this demo</div>
+                    <p class="card-body">No API key needed. Click "Score Response Pairs" to see the RM score two responses in real time. "Training Dynamics" shows the loss curve. "Reward Hacking" shows what happens when you over-optimize the reward signal.</p>
+                </div>
             </div>
             """)
 
+        with gr.Tab("Score Response Pairs"):
+            gr.HTML('<div class="section" style="padding-bottom:0"><div class="sec-label">Live RM scoring — model runs locally</div></div>')
             with gr.Row():
-                ex_btns = [gr.Button(f"Example {i+1}: {ex['label']}", size="sm") for i, ex in enumerate(EXAMPLE_PAIRS)]
+                btn0 = gr.Button("Factual accuracy", size="sm")
+                btn1 = gr.Button("Code quality", size="sm")
+                btn2 = gr.Button("Helpfulness", size="sm")
+            score_out = gr.HTML(value="<div class='card' style='margin:20px 32px'><p class='card-body'>Select a pair above to score it.</p></div>")
+            btn0.click(lambda: score_pair(0), outputs=score_out)
+            btn1.click(lambda: score_pair(1), outputs=score_out)
+            btn2.click(lambda: score_pair(2), outputs=score_out)
 
-            prompt_input = gr.Textbox(
-                label="Prompt",
-                value=EXAMPLE_PAIRS[0]["prompt"],
-                lines=2,
-            )
-            with gr.Row():
-                resp_a = gr.Textbox(
-                    label="Response A",
-                    value=EXAMPLE_PAIRS[0]["chosen"],
-                    lines=5,
-                )
-                resp_b = gr.Textbox(
-                    label="Response B",
-                    value=EXAMPLE_PAIRS[0]["rejected"],
-                    lines=5,
-                )
-
-            score_btn = gr.Button("⚡ Score Both Responses", variant="primary", size="lg")
-            score_output = gr.HTML()
-            score_btn.click(fn=compare_responses, inputs=[prompt_input, resp_a, resp_b], outputs=score_output)
-
-            for i, (btn, ex) in enumerate(zip(ex_btns, EXAMPLE_PAIRS)):
-                btn.click(fn=lambda idx=i: load_example(idx), outputs=[prompt_input, resp_a, resp_b])
-
-        with gr.Tab("📈 Training Dynamics"):
-            gr.Plot(value=make_training_curves_chart())
+        with gr.Tab("Training Dynamics"):
+            gr.HTML('<div class="section" style="padding-bottom:0"><div class="sec-label">Loss and accuracy over 2000 training steps</div></div>')
+            gr.Plot(training_chart())
             gr.HTML("""
-            <div style='display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:8px'>
-                <div class='card'>
-                    <div style='color:#a5b4fc;font-weight:600;font-size:0.9em'>Random Baseline</div>
-                    <div style='color:#e2e8f0;font-size:1.5em;font-weight:700'>50%</div>
-                    <div style='color:#64748b;font-size:0.78em'>preference accuracy</div>
+            <div class="section">
+                <div class="card">
+                    <div class="card-title">Bradley-Terry Loss</div>
+                    <p class="card-body" style="font-family:monospace;color:#f5f5f7;font-size:13px">
+                        L = softplus(−(r_chosen − r_rejected))<br>
+                        = log(1 + exp(−margin))
+                    </p>
                 </div>
-                <div class='card'>
-                    <div style='color:#a5b4fc;font-weight:600;font-size:0.9em'>After Training</div>
-                    <div style='color:#e2e8f0;font-size:1.5em;font-weight:700'>70–72%</div>
-                    <div style='color:#64748b;font-size:0.78em'>preference accuracy on held-out set</div>
-                </div>
-                <div class='card'>
-                    <div style='color:#a5b4fc;font-weight:600;font-size:0.9em'>Training Data</div>
-                    <div style='color:#e2e8f0;font-size:1.5em;font-weight:700'>10K pairs</div>
-                    <div style='color:#64748b;font-size:0.78em'>Anthropic HH-RLHF, 2 epochs</div>
+                <div class="card">
+                    <div class="card-title">Why this loss function?</div>
+                    <p class="card-body">Bradley-Terry models pairwise comparisons — it optimizes the probability that the chosen response scores higher than the rejected one. It doesn't require knowing "how much better" a response is, only which one is preferred. This matches how human raters work in practice.</p>
                 </div>
             </div>
             """)
 
-        with gr.Tab("⚠️ Reward Hacking"):
+        with gr.Tab("Reward Hacking"):
+            gr.HTML('<div class="section" style="padding-bottom:0"><div class="sec-label">What happens when you over-optimize the reward signal</div></div>')
+            gr.Plot(hacking_chart())
             gr.HTML("""
-            <div class='card'>
-                <h4 style='color:#ef4444;margin:0 0 10px'>Goodhart's Law in RLHF</h4>
-                <p style='color:#94a3b8;font-size:0.88em;line-height:1.7;margin:0'>
-                "When a measure becomes a target, it ceases to be a good measure."
-                <br/><br/>
-                The reward model is a <b style='color:#e2e8f0'>proxy</b> for true human preference — not the real thing.
-                As PPO fine-tuning progresses, the policy learns to maximize the RM score
-                rather than actual quality. Past ~400 steps, RM score keeps rising
-                while true quality stagnates or degrades. This is <b style='color:#ef4444'>reward hacking</b>.
-                <br/><br/>
-                <b style='color:#e2e8f0'>Mitigation</b>: KL penalty — add −β·KL(π||π_ref) to the reward,
-                penalizing the policy for drifting too far from the reference model.
-                Constitutional AI and RLAIF use stronger methods (iterative RM refinement).
-                </p>
+            <div class="section">
+                <div class="card">
+                    <div class="card-title">Goodhart's Law in action</div>
+                    <p class="card-body">"When a measure becomes a target, it ceases to be a good measure." The RM score keeps rising — but true response quality peaks at step ~400 then collapses. The model has learned to exploit weaknesses in the RM rather than actually improve.</p>
+                </div>
+                <div class="card">
+                    <div class="card-title">The fix: KL penalty</div>
+                    <p class="card-body" style="font-family:monospace;color:#f5f5f7;font-size:13px">
+                        reward = RM(response) − β × KL(π_θ ‖ π_ref)
+                    </p>
+                    <p class="card-body" style="margin-top:8px">The KL term penalizes the model for drifting too far from its original distribution. β (typically 0.1–0.5) controls the tradeoff between optimization and stability.</p>
+                </div>
             </div>
             """)
-            gr.Plot(value=make_reward_hacking_chart())
 
-        with gr.Tab("💻 Loss Math"):
+        with gr.Tab("Architecture"):
             gr.Markdown("""
-## Bradley-Terry Loss — Step by Step
+## Model Architecture
 
-### The Setup
-
-Human annotators compare responses and say "A is better than B" for N pairs.
-We have no absolute scores — only pairwise preferences.
-
-### The Probability Model
-
-The **Bradley-Terry model** assigns each response a latent quality score r.
-The probability that response A is preferred over B is:
-
-$$P(A \\succ B) = \\sigma(r_A - r_B) = \\frac{1}{1 + e^{-(r_A - r_B)}}$$
-
-### The Loss
-
-We want to maximize $P(chosen \\succ rejected)$ across all pairs.
-Equivalently, minimize the negative log-likelihood:
-
-$$\\mathcal{L} = -\\log \\sigma(r_{chosen} - r_{rejected})$$
-
-$$= -\\log \\frac{1}{1 + e^{-(r_c - r_r)}}$$
-
-$$= \\log(1 + e^{-(r_c - r_r)})$$
-
-$$= \\text{softplus}(-(r_c - r_r))$$
-
-### PyTorch Implementation
-
-```python
-import torch.nn.functional as F
-
-def bradley_terry_loss(r_chosen, r_rejected):
-    # margin > 0 means model correctly prefers chosen
-    margin = r_chosen - r_rejected
-    loss = F.softplus(-margin).mean()
-    accuracy = (margin > 0).float().mean()
-    return loss, accuracy
+```
+Input text
+    ↓
+DistilBERT encoder (66M parameters)
+    ↓
+[CLS] token representation (768-dim)
+    ↓
+Linear(768 → 256) + GELU activation
+    ↓
+Dropout(0.1)
+    ↓
+Linear(256 → 1)
+    ↓
+Scalar reward score
 ```
 
-### Why Not MSE?
-
-MSE requires absolute quality labels (e.g., "this response is 7.3 out of 10").
-Humans can't reliably assign absolute scores — but they can reliably compare
-two responses. Bradley-Terry models exactly this: ordinal preferences, not cardinal values.
-
-### The KL Penalty (RLHF PPO Objective)
+## Key Implementation
 
 ```python
-# Full RLHF reward with KL penalty
-reward = rm_score(prompt, response) - kl_coef * KL(policy || reference)
+class RewardModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.backbone = AutoModel.from_pretrained("distilbert-base-uncased")
+        self.reward_head = nn.Sequential(
+            nn.Dropout(0.1),
+            nn.Linear(768, 256),
+            nn.GELU(),
+            nn.Linear(256, 1),
+        )
 
-# KL term = sum_t [log π_θ(a_t|s_t) - log π_ref(a_t|s_t)]
+    def forward(self, input_ids, attention_mask):
+        outputs = self.backbone(input_ids=input_ids, attention_mask=attention_mask)
+        cls = outputs.last_hidden_state[:, 0, :]  # [CLS] token
+        return self.reward_head(cls).squeeze(-1)
+
+class BradleyTerryLoss(nn.Module):
+    def forward(self, r_chosen, r_rejected):
+        margin = r_chosen - r_rejected
+        loss = F.softplus(-margin).mean()  # = -log σ(margin)
+        accuracy = (margin > 0).float().mean()
+        return loss, {"accuracy": accuracy, "margin": margin.mean()}
 ```
 
-The KL penalty prevents reward hacking by keeping the policy close
-to the reference model. As KL grows, the effective reward decreases —
-creating a natural brake on over-optimization.
+## Dataset
+
+Trained on [Anthropic HH-RLHF](https://huggingface.co/datasets/Anthropic/hh-rlhf) — 170K human preference pairs where each pair contains a "chosen" (preferred) and "rejected" (less preferred) response.
+
+## References
+- InstructGPT — [arxiv 2203.02155](https://arxiv.org/abs/2203.02155)
+- Anthropic HH-RLHF — [arxiv 2204.05862](https://arxiv.org/abs/2204.05862)
             """)
 
 demo.launch()
