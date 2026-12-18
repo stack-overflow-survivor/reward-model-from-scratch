@@ -1,17 +1,3 @@
----
-title: Reward Model from Scratch
-emoji: 🧠
-colorFrom: purple
-colorTo: blue
-sdk: gradio
-sdk_version: 5.9.1
-app_file: app.py
-pinned: false
-license: mit
-short_description: Bradley-Terry RM trained on HH-RLHF from scratch
-python_version: "3.10"
----
-
 # Reward Model From Scratch
 
 Trains a DistilBERT reward model with Bradley Terry loss on Anthropic preference pairs.
